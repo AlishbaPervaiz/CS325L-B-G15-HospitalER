@@ -1,12 +1,15 @@
 CFLAGS = -Wall -Wextra
 
-all: admission triage_worker
+all: admission triage_worker test_reader
 
-admission: admission.c
-	gcc $(CFLAGS) admission.c -o admission
+admission: admission.c to_rooms.c patient.h to_rooms.h ../app/messages.h
+	gcc $(CFLAGS) admission.c to_rooms.c -o admission
 
-triage_worker: triage_worker.c
+triage_worker: triage_worker.c patient.h
 	gcc $(CFLAGS) triage_worker.c -o triage_worker
 
+test_reader: test_reader.c ../app/messages.h
+	gcc $(CFLAGS) test_reader.c -o test_reader
+
 clean:
-	rm -f admission triage_worker
+	rm -f admission triage_worker test_reader

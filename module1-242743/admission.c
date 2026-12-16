@@ -4,6 +4,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "patient.h"
+#include "to_rooms.h"
 
 int main(void) {
     struct patient p = { .id = 1 };
@@ -49,7 +50,10 @@ int main(void) {
     }
 
     if (WIFEXITED(status) && WEXITSTATUS(status) >= 1 && WEXITSTATUS(status) <= 3)
+        {
         printf("Admitted %s with priority %d\n", p.name, WEXITSTATUS(status));
+        send_to_rooms(p.id, WEXITSTATUS(status));
+        }
     else
         printf("Triage failed for %s\n", p.name);
     return 0;
