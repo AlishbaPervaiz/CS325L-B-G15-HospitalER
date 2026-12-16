@@ -1,0 +1,232 @@
+From 58fea5f85876c9dae212d765a355174091e30c4b Mon Sep 17 00:00:00 2001
+From: Ayesha Siddique <ayesha.siddique.51214@gmail.com>
+Date: Wed, 16 Dec 2026 18:06:53 +0500
+Subject: [PATCH 1/2] xv6: fix build on Ubuntu 24.04
+
+---
+ xv6/Makefile | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/xv6/Makefile b/xv6/Makefile
+index 09d790c..fc0659a 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -76,7 +76,7 @@ AS = $(TOOLPREFIX)gas
+ LD = $(TOOLPREFIX)ld
+ OBJCOPY = $(TOOLPREFIX)objcopy
+ OBJDUMP = $(TOOLPREFIX)objdump
+-CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -fno-omit-frame-pointer
++CFLAGS = -fno-pic -static -fno-builtin -fno-strict-aliasing -O2 -Wall -MD -ggdb -m32 -Werror -Wno-error=infinite-recursion -Wno-error=array-bounds -fno-omit-frame-pointer
+ CFLAGS += $(shell $(CC) -fno-stack-protector -E -x c /dev/null >/dev/null 2>&1 && echo -fno-stack-protector)
+ ASFLAGS = -m32 -gdwarf-2 -Wa,-divide
+ # FreeBSD ld wants ``elf_i386_fbsd''
+@@ -157,7 +157,7 @@ _forktest: forktest.o $(ULIB)
+ 	$(OBJDUMP) -S _forktest > forktest.asm
+ 
+ mkfs: mkfs.c fs.h
+-	gcc -Werror -Wall -o mkfs mkfs.c
++	gcc -Werror -Wno-error=infinite-recursion -Wno-error=array-bounds -Wall -o mkfs mkfs.c
+ 
+ # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
+ # that disk image changes after first build are persistent until clean.  More
+-- 
+2.53.0
+
+
+From 7a17dca1999f50e0386da8861d328c7e5f12230d Mon Sep 17 00:00:00 2001
+From: Ayesha Siddique <ayesha.siddique.51214@gmail.com>
+Date: Wed, 16 Dec 2026 19:15:38 +0500
+Subject: [PATCH 2/2] xv6: add settriage system cal with priority scheduling :
+
+---
+ xv6/Makefile     |  3 ++-
+ xv6/proc.c       | 11 +++++++++++
+ xv6/proc.h       |  1 +
+ xv6/syscall.c    |  2 ++
+ xv6/syscall.h    |  1 +
+ xv6/sysproc.c    | 12 ++++++++++++
+ xv6/triagetest.c | 31 +++++++++++++++++++++++++++++++
+ xv6/user.h       |  1 +
+ xv6/usys.S       |  1 +
+ 9 files changed, 62 insertions(+), 1 deletion(-)
+ create mode 100644 xv6/triagetest.c
+
+diff --git a/xv6/Makefile b/xv6/Makefile
+index fc0659a..34d05ed 100644
+--- a/xv6/Makefile
++++ b/xv6/Makefile
+@@ -181,6 +181,7 @@ UPROGS=\
+ 	_usertests\
+ 	_wc\
+ 	_zombie\
++	_triagetest\
+ 
+ fs.img: mkfs README $(UPROGS)
+ 	./mkfs fs.img README $(UPROGS)
+@@ -249,7 +250,7 @@ qemu-nox-gdb: fs.img xv6.img .gdbinit
+ 
+ EXTRA=\
+ 	mkfs.c ulib.c user.h cat.c echo.c forktest.c grep.c kill.c\
+-	ln.c ls.c mkdir.c rm.c stressfs.c usertests.c wc.c zombie.c\
++	ln.c ls.c mkdir.c rm.c stressfs.c usertests.c wc.c zombie.c triagetest.c\
+ 	printf.c umalloc.c\
+ 	README dot-bochsrc *.pl toc.* runoff runoff1 runoff.list\
+ 	.gdbinit.tmpl gdbutil\
+diff --git a/xv6/proc.c b/xv6/proc.c
+index 806b1b1..f9fa67f 100644
+--- a/xv6/proc.c
++++ b/xv6/proc.c
+@@ -88,6 +88,7 @@ allocproc(void)
+ found:
+   p->state = EMBRYO;
+   p->pid = nextpid++;
++  p->priority = 3;
+ 
+   release(&ptable.lock);
+ 
+@@ -197,6 +198,7 @@ fork(void)
+     return -1;
+   }
+   np->sz = curproc->sz;
++  np->priority = curproc->priority;
+   np->parent = curproc;
+   *np->tf = *curproc->tf;
+ 
+@@ -336,6 +338,15 @@ scheduler(void)
+       if(p->state != RUNNABLE)
+         continue;
+ 
++      // Skip p if a more urgent process is ready to run.
++      struct proc *q;
++      int top = 3;
++      for(q = ptable.proc; q < &ptable.proc[NPROC]; q++)
++        if(q->state == RUNNABLE && q->priority < top)
++          top = q->priority;
++      if(p->priority > top)
++        continue;
++
+       // Switch to chosen process.  It is the process's job
+       // to release ptable.lock and then reacquire it
+       // before jumping back to us.
+diff --git a/xv6/proc.h b/xv6/proc.h
+index 1647114..71737b1 100644
+--- a/xv6/proc.h
++++ b/xv6/proc.h
+@@ -48,6 +48,7 @@ struct proc {
+   int killed;                  // If non-zero, have been killed
+   struct file *ofile[NOFILE];  // Open files
+   struct inode *cwd;           // Current directory
++  int priority;                // Triage priority: 1 (urgent) to 3
+   char name[16];               // Process name (debugging)
+ };
+ 
+diff --git a/xv6/syscall.c b/xv6/syscall.c
+index ee85261..107f976 100644
+--- a/xv6/syscall.c
++++ b/xv6/syscall.c
+@@ -102,6 +102,7 @@ extern int sys_sleep(void);
+ extern int sys_unlink(void);
+ extern int sys_wait(void);
+ extern int sys_write(void);
++extern int sys_settriage(void);
+ extern int sys_uptime(void);
+ 
+ static int (*syscalls[])(void) = {
+@@ -126,6 +127,7 @@ static int (*syscalls[])(void) = {
+ [SYS_link]    sys_link,
+ [SYS_mkdir]   sys_mkdir,
+ [SYS_close]   sys_close,
++[SYS_settriage] sys_settriage,
+ };
+ 
+ void
+diff --git a/xv6/syscall.h b/xv6/syscall.h
+index bc5f356..5b9e92d 100644
+--- a/xv6/syscall.h
++++ b/xv6/syscall.h
+@@ -20,3 +20,4 @@
+ #define SYS_link   19
+ #define SYS_mkdir  20
+ #define SYS_close  21
++#define SYS_settriage 22
+diff --git a/xv6/sysproc.c b/xv6/sysproc.c
+index 0686d29..dbb30fc 100644
+--- a/xv6/sysproc.c
++++ b/xv6/sysproc.c
+@@ -89,3 +89,15 @@ sys_uptime(void)
+   release(&tickslock);
+   return xticks;
+ }
++
++// Set the triage priority of the calling process (1 = most urgent).
++int
++sys_settriage(void)
++{
++  int priority;
++
++  if(argint(0, &priority) < 0 || priority < 1 || priority > 3)
++    return -1;
++  myproc()->priority = priority;
++  return 0;
++}
+diff --git a/xv6/triagetest.c b/xv6/triagetest.c
+new file mode 100644
+index 0000000..5e78716
+--- /dev/null
++++ b/xv6/triagetest.c
+@@ -0,0 +1,31 @@
++// Test: the most urgent process should finish first.
++#include "types.h"
++#include "stat.h"
++#include "user.h"
++
++int
++main(void)
++{
++  int order[3] = {3, 2, 1};     // least urgent is created first
++  int i;
++
++  if(settriage(9) != -1)
++    printf(1, "FAIL: bad priority accepted\n");
++  settriage(1);                 // parent creates all children first
++
++  for(i = 0; i < 3; i++){
++    if(fork() == 0){
++      volatile int x = 0;
++      int k;
++      settriage(order[i]);
++      sleep(10);
++      for(k = 0; k < 200000000; k++)
++        x++;
++      printf(1, "finished: priority %d\n", order[i]);
++      exit();
++    }
++  }
++  for(i = 0; i < 3; i++)
++    wait();
++  exit();
++}
+diff --git a/xv6/user.h b/xv6/user.h
+index 4f99c52..6f39a35 100644
+--- a/xv6/user.h
++++ b/xv6/user.h
+@@ -23,6 +23,7 @@ int getpid(void);
+ char* sbrk(int);
+ int sleep(int);
+ int uptime(void);
++int settriage(int);
+ 
+ // ulib.c
+ int stat(const char*, struct stat*);
+diff --git a/xv6/usys.S b/xv6/usys.S
+index 8bfd8a1..c54e768 100644
+--- a/xv6/usys.S
++++ b/xv6/usys.S
+@@ -29,3 +29,4 @@ SYSCALL(getpid)
+ SYSCALL(sbrk)
+ SYSCALL(sleep)
+ SYSCALL(uptime)
++SYSCALL(settriage)
+-- 
+2.53.0
+
