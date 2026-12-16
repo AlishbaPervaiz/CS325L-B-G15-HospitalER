@@ -1,5 +1,7 @@
-/* Admission: takes patients one by one until Ctrl+C. */
+/* Admission: a registration thread fills a queue, a triage thread empties it. */
 #include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +15,16 @@
 static volatile sig_atomic_t stop = 0;        /* set by Ctrl+C */
 static volatile sig_atomic_t child_done = 0;  /* set when a child ends */
 static volatile sig_atomic_t child_status = 0;
+
+#define MAX_WAITING 5
+
+static struct patient queue[MAX_WAITING];     /* waiting room (circular) */
+static int head = 0, tail = 0, waiting = 0, admitted = 0;
+static int closing = 0;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; /* protects the above */
+static sem_t slots;      /* free places in the waiting room */
+static sem_t items;      /* patients ready for triage */
+static sem_t finished;   /* triage thread has ended */
 
 static void on_sigint(int sig) {
     (void)sig;
@@ -42,8 +54,11 @@ static void set_handler(int sig, void (*handler)(int), int flags) {
     }
 }
 
+static const char *volatile asking = "";   /* question on screen */
+
 /* Returns 0 when input ends or Ctrl+C is pressed. */
 static int ask(const char *question, char *out, int size) {
+    asking = question;
     printf("%s", question);
     fflush(stdout);
     if (stop || fgets(out, size, stdin) == NULL) return 0;
@@ -59,10 +74,9 @@ static int run_triage(const struct patient *p) {
         return -1;
     }
 
-    sigset_t block, old;                       /* hold SIGCHLD until we wait */
-    sigemptyset(&block);
-    sigaddset(&block, SIGCHLD);
-    sigprocmask(SIG_BLOCK, &block, &old);
+    sigset_t wait_mask;             /* SIGCHLD is blocked until sigsuspend */
+    pthread_sigmask(SIG_BLOCK, NULL, &wait_mask);
+    sigdelset(&wait_mask, SIGCHLD);
     child_done = 0;
 
     pid_t pid = fork();
@@ -70,11 +84,12 @@ static int run_triage(const struct patient *p) {
         perror("fork");
         close(fd[0]);
         close(fd[1]);
-        sigprocmask(SIG_SETMASK, &old, NULL);
         return -1;
     }
     if (pid == 0) {
-        sigprocmask(SIG_SETMASK, &old, NULL);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
         close(fd[1]);
         dup2(fd[0], STDIN_FILENO);
         close(fd[0]);
@@ -89,8 +104,7 @@ static int run_triage(const struct patient *p) {
     close(fd[1]);
 
     while (!child_done)
-        sigsuspend(&old);                      /* sleep until a signal */
-    sigprocmask(SIG_SETMASK, &old, NULL);
+        sigsuspend(&wait_mask);                /* sleep until a signal */
 
     int status = child_status;
     if (WIFEXITED(status) && WEXITSTATUS(status) >= 1 && WEXITSTATUS(status) <= 3)
@@ -98,12 +112,13 @@ static int run_triage(const struct patient *p) {
     return -1;
 }
 
-int main(void) {
-    set_handler(SIGINT, on_sigint, 0);         /* no restart: input stops */
-    set_handler(SIGCHLD, on_sigchld, SA_RESTART);
-    signal(SIGPIPE, SIG_IGN);                  /* reader gone: do not crash */
+static void *registration_thread(void *arg) {
+    (void)arg;
+    sigset_t set;                   /* only this thread receives Ctrl+C */
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
 
-    printf("Admission running. Press Ctrl+C to stop.\n");
     for (int id = 1; !stop; id++) {
         struct patient p;
         char text[20];
@@ -111,19 +126,100 @@ int main(void) {
         p.id = id;
 
         if (!ask("Patient name: ", p.name, sizeof p.name)) break;
+        if (p.name[0] == '\0') { id--; continue; }
         if (!ask("Severity (1-10): ", text, sizeof text)) break;
         p.severity = atoi(text);
+        if (p.severity < 1 || p.severity > 10) {
+            printf("Severity must be 1 to 10. Enter the patient again.\n");
+            id--;
+            continue;
+        }
 
+        if (sem_trywait(&slots) < 0) {
+            printf("Waiting room full, please wait...\n");
+            if (sem_wait(&slots) < 0) break;       /* Ctrl+C */
+        }
+        pthread_mutex_lock(&lock);
+        queue[tail] = p;
+        tail = (tail + 1) % MAX_WAITING;
+        waiting++;
+        printf("Registered %s (%d waiting)\n", p.name, waiting);
+        pthread_mutex_unlock(&lock);
+        sem_post(&items);
+    }
+
+    pthread_mutex_lock(&lock);
+    closing = 1;
+    pthread_mutex_unlock(&lock);
+    sem_post(&items);               /* wake triage so it can finish */
+    return NULL;
+}
+
+static void *triage_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        sem_wait(&items);
+        pthread_mutex_lock(&lock);
+        if (waiting == 0 && closing) {
+            pthread_mutex_unlock(&lock);
+            break;
+        }
+        struct patient p = queue[head];
+        head = (head + 1) % MAX_WAITING;
+        waiting--;
+        pthread_mutex_unlock(&lock);
+        sem_post(&slots);
+
+        sleep(2);                   /* triage takes some time */
         int priority = run_triage(&p);
         if (priority < 0) {
             printf("Triage failed for %s\n", p.name);
             continue;
         }
+        pthread_mutex_lock(&lock);
+        admitted++;
+        pthread_mutex_unlock(&lock);
         printf("Admitted %s with priority %d\n", p.name, priority);
         send_to_rooms(p.id, priority);
+        printf("\n%s", asking);     /* show the question again */
+        fflush(stdout);
     }
+    sem_post(&finished);
+    return NULL;
+}
 
-    unlink(FIFO_M1_M2);
-    printf("\nAdmission stopped. FIFO removed.\n");
+int main(void) {
+    set_handler(SIGINT, on_sigint, 0);         /* no restart: input stops */
+    set_handler(SIGCHLD, on_sigchld, SA_RESTART);
+    signal(SIGPIPE, SIG_IGN);                  /* reader gone: do not crash */
+
+    sigset_t set;                   /* threads inherit this blocked set */
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGCHLD);
+    pthread_sigmask(SIG_BLOCK, &set, NULL);
+
+    sem_init(&slots, 0, MAX_WAITING);
+    sem_init(&items, 0, 0);
+    sem_init(&finished, 0, 0);
+
+    printf("Admission running. Press Ctrl+C to stop.\n");
+
+    pthread_t reg, triage;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&triage, &attr, triage_thread, NULL) != 0 ||
+        pthread_create(&reg, NULL, registration_thread, NULL) != 0) {
+        fprintf(stderr, "pthread_create failed\n");
+        return 1;
+    }
+    pthread_attr_destroy(&attr);
+
+    pthread_join(reg, NULL);
+    sem_wait(&finished);            /* a detached thread cannot be joined */
+
+    close_rooms();
+    printf("\nAdmission stopped. Admitted: %d. FIFO removed.\n", admitted);
     return 0;
 }

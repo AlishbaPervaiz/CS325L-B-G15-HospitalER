@@ -1,4 +1,4 @@
-CFLAGS = -Wall -Wextra
+CFLAGS = -Wall -Wextra -pthread
 
 all: admission triage_worker test_reader
 
