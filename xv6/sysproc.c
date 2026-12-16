@@ -89,3 +89,15 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// Set the triage priority of the calling process (1 = most urgent).
+int
+sys_settriage(void)
+{
+  int priority;
+
+  if(argint(0, &priority) < 0 || priority < 1 || priority > 3)
+    return -1;
+  myproc()->priority = priority;
+  return 0;
+}

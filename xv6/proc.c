@@ -88,6 +88,7 @@ allocproc(void)
 found:
   p->state = EMBRYO;
   p->pid = nextpid++;
+  p->priority = 3;
 
   release(&ptable.lock);
 
@@ -197,6 +198,7 @@ fork(void)
     return -1;
   }
   np->sz = curproc->sz;
+  np->priority = curproc->priority;
   np->parent = curproc;
   *np->tf = *curproc->tf;
 
@@ -334,6 +336,15 @@ scheduler(void)
     acquire(&ptable.lock);
     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
       if(p->state != RUNNABLE)
+        continue;
+
+      // Skip p if a more urgent process is ready to run.
+      struct proc *q;
+      int top = 3;
+      for(q = ptable.proc; q < &ptable.proc[NPROC]; q++)
+        if(q->state == RUNNABLE && q->priority < top)
+          top = q->priority;
+      if(p->priority > top)
         continue;
 
       // Switch to chosen process.  It is the process's job
