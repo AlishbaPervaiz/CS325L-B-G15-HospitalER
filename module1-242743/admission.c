@@ -21,6 +21,7 @@ static volatile sig_atomic_t child_status = 0;
 static struct patient queue[MAX_WAITING];     /* waiting room (circular) */
 static int head = 0, tail = 0, waiting = 0, admitted = 0;
 static int closing = 0;
+static int use_priority = 0;    /* 0 = FCFS, 1 = Priority */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; /* protects the above */
 static sem_t slots;      /* free places in the waiting room */
 static sem_t items;      /* patients ready for triage */
@@ -164,6 +165,17 @@ static void *triage_thread(void *arg) {
             pthread_mutex_unlock(&lock);
             break;
         }
+        if (use_priority) {          /* move the most severe patient to the front */
+            int best = 0;
+            for (int i = 1; i < waiting; i++)
+                if (queue[(head + i) % MAX_WAITING].severity >
+                    queue[(head + best) % MAX_WAITING].severity)
+                    best = i;
+            struct patient chosen = queue[(head + best) % MAX_WAITING];
+            for (int i = best; i > 0; i--)   /* others keep their order */
+                queue[(head + i) % MAX_WAITING] = queue[(head + i - 1) % MAX_WAITING];
+            queue[head] = chosen;
+        }
         struct patient p = queue[head];
         head = (head + 1) % MAX_WAITING;
         waiting--;
@@ -188,7 +200,9 @@ static void *triage_thread(void *arg) {
     return NULL;
 }
 
-int main(void) {
+int main(int argc, char *argv[]) {
+    use_priority = argc > 1 && strcmp(argv[1], "priority") == 0;
+    printf("Algorithm: %s\n", use_priority ? "Priority Scheduling" : "FCFS");
     set_handler(SIGINT, on_sigint, 0);         /* no restart: input stops */
     set_handler(SIGCHLD, on_sigchld, SA_RESTART);
     signal(SIGPIPE, SIG_IGN);                  /* reader gone: do not crash */
