@@ -9,3 +9,12 @@ xv6.img
 *.pro.user
 moc_*
 ui_*
+*.o
+moc_*
+ui_*
+Makefile*
+.qmake.stash
+.qmake.stash
+admission_gui
+qttest
+.qm
