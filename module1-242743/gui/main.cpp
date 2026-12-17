@@ -10,7 +10,7 @@ public:
         name->setMaxLength(45);
         severity->setRange(1, 10);
         algorithm->addItems({"FCFS", "Priority Scheduling"});
-        table->setHorizontalHeaderLabels({"Patient", "Severity", "Priority", "Status"});
+        table->setHorizontalHeaderLabels({"Patient", "Severity", "Priority", "Status", "Lab result"});
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 
@@ -47,7 +47,7 @@ private:
     QSpinBox *age = new QSpinBox;
     QComboBox *algorithm = new QComboBox;
     QPushButton *button = new QPushButton("Register patient");
-    QTableWidget *table = new QTableWidget(0, 4);
+    QTableWidget *table = new QTableWidget(0, 5);
     QLabel *status = new QLabel("Enter the first patient.");
     QProcess backend;
 
@@ -83,7 +83,7 @@ private:
 
         int row = table->rowCount();
         table->insertRow(row);
-        const QStringList cells = {patient, QString::number(severity->value()), "-", "Waiting"};
+        const QStringList cells = {patient, QString::number(severity->value()), "-", "Waiting", "-"};
         for (int c = 0; c < cells.size(); c++)
             table->setItem(row, c, new QTableWidgetItem(cells[c]));
         name->clear();
@@ -111,10 +111,15 @@ private:
     }
 
     void readOutput() {
+        static const QRegularExpression lab("Lab result for patient (\\d+): (.*)");
         static const QRegularExpression ok("Admitted (.*) with priority (\\d)");
         static const QRegularExpression bad("Triage failed for (.*)");
         while (backend.canReadLine()) {
             QString line = QString::fromUtf8(backend.readLine()).remove('\n');
+            auto l = lab.match(line);
+            int row = l.captured(1).toInt() - 1;     // patient id 1 is row 0
+            if (l.hasMatch() && row >= 0 && row < table->rowCount())
+                table->item(row, 4)->setText(l.captured(2));
             auto m = ok.match(line);
             if (m.hasMatch()) finish(m.captured(1), m.captured(2), "Admitted");
             m = bad.match(line);

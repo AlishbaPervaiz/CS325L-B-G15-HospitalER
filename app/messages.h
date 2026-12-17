@@ -9,4 +9,12 @@ struct admit_msg {
     int priority;        /* 1 = most urgent */
 };
 
+#define FIFO_M3_M1 "/tmp/er_m3_m1"
+
+struct lab_result {          /* Member 3 -> Member 1 */
+    int  patient_id;
+    char test[32];
+    char result[64];
+};
+
 #endif

@@ -12,6 +12,7 @@
 #include "patient.h"
 #include "to_rooms.h"
 #include "mci.h"
+#include "results.h"
 
 static volatile sig_atomic_t stop = 0;        /* set by Ctrl+C */
 static volatile sig_atomic_t child_done = 0;  /* set when a child ends */
@@ -217,6 +218,7 @@ int main(int argc, char *argv[]) {
     sigaddset(&set, SIGCHLD);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
     mci_start();
+    results_start();
 
     sem_init(&slots, 0, MAX_WAITING);
     sem_init(&items, 0, 0);
@@ -238,6 +240,7 @@ int main(int argc, char *argv[]) {
     pthread_join(reg, NULL);
     sem_wait(&finished);            /* a detached thread cannot be joined */
 
+    results_stop();
     mci_stop();
     close_rooms();
     printf("\nAdmission stopped. Admitted: %d. FIFO removed.\n", admitted);
