@@ -201,6 +201,7 @@ static void *triage_thread(void *arg) {
 }
 
 int main(int argc, char *argv[]) {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* the GUI reads line by line */
     use_priority = argc > 1 && strcmp(argv[1], "priority") == 0;
     printf("Algorithm: %s\n", use_priority ? "Priority Scheduling" : "FCFS");
     set_handler(SIGINT, on_sigint, 0);         /* no restart: input stops */
