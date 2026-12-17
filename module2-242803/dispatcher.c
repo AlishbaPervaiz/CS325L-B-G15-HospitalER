@@ -1,22 +1,13 @@
-/* Dispatcher: starts a doctor worker and a room worker for a patient. */
+/* Dispatcher: gets patients from Module 1 and assigns a doctor and a room. */
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-static pid_t start_worker(const char *path, const char *id) {
-    pid_t pid = fork();
-    if (pid < 0) {
-        perror("fork");
-        exit(1);
-    }
-    if (pid == 0) {
-        execl(path, path, id, (char *)NULL);
-        perror("execl");              /* reached only if exec failed */
-        _exit(127);
-    }
-    return pid;
-}
+#include "../app/messages.h"
+#include "assignment.h"
 
 /* Waits for one worker. Returns its answer, or -1 on failure. */
 static int wait_worker(pid_t pid) {
@@ -30,23 +21,74 @@ static int wait_worker(pid_t pid) {
     return WEXITSTATUS(status);
 }
 
-int main(void) {
-    char id[10];
-
-    printf("Patient ID: ");
-    fflush(stdout);
-    if (scanf("%9s", id) != 1) return 1;
-
-    pid_t doctor_pid = start_worker("./doctor_worker", id);
-    pid_t room_pid = start_worker("./room_worker", id);
-
-    int doctor = wait_worker(doctor_pid);
-    int room = wait_worker(room_pid);
-
-    if (doctor < 0 || room < 0) {
-        printf("Assignment failed for patient %s\n", id);
-        return 1;
+static int pick_doctor(int patient_id) {
+    char id[12];
+    snprintf(id, sizeof id, "%d", patient_id);
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        return -1;
     }
-    printf("Patient %s: doctor %d, room %d\n", id, doctor, room);
-    return 0;
+    if (pid == 0) {
+        execl("./doctor_worker", "doctor_worker", id, (char *)NULL);
+        perror("execl");
+        _exit(127);
+    }
+    return wait_worker(pid);
+}
+
+static int pick_room(const struct assignment *a) {
+    int fd[2];
+    if (pipe(fd) < 0) {
+        perror("pipe");
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        close(fd[0]);
+        close(fd[1]);
+        return -1;
+    }
+    if (pid == 0) {                   /* room worker reads from the pipe */
+        close(fd[1]);
+        dup2(fd[0], STDIN_FILENO);
+        close(fd[0]);
+        execl("./room_worker", "room_worker", (char *)NULL);
+        perror("execl");
+        _exit(127);
+    }
+    close(fd[0]);                     /* dispatcher writes into the pipe */
+    if (write(fd[1], a, sizeof *a) != (ssize_t)sizeof *a)
+        perror("write");
+    close(fd[1]);
+    return wait_worker(pid);
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    printf("Rooms module waiting for patients. Press Ctrl+C to stop.\n");
+    for (;;) {
+        if (mkfifo(FIFO_M1_M2, 0600) < 0 && errno != EEXIST) {
+            perror("mkfifo");
+            return 1;
+        }
+        int in = open(FIFO_M1_M2, O_RDONLY);   /* waits for Module 1 */
+        if (in < 0) {
+            perror("open");
+            return 1;
+        }
+        struct admit_msg m;
+        while (read(in, &m, sizeof m) == (ssize_t)sizeof m) {
+            struct assignment a = { m.patient_id, m.priority, 0 };
+            printf("\nReceived patient %d, priority %d\n", m.patient_id, m.priority);
+            a.doctor = pick_doctor(a.patient_id);
+            int room = a.doctor < 0 ? -1 : pick_room(&a);
+            if (room < 0)
+                printf("Assignment failed for patient %d\n", a.patient_id);
+            else
+                printf("Patient %d: doctor %d, room %d\n", a.patient_id, a.doctor, room);
+        }
+        close(in);                    /* Module 1 stopped: wait again */
+    }
 }
