@@ -11,6 +11,7 @@
 #include "../app/messages.h"
 #include "patient.h"
 #include "to_rooms.h"
+#include "mci.h"
 
 static volatile sig_atomic_t stop = 0;        /* set by Ctrl+C */
 static volatile sig_atomic_t child_done = 0;  /* set when a child ends */
@@ -165,7 +166,7 @@ static void *triage_thread(void *arg) {
             pthread_mutex_unlock(&lock);
             break;
         }
-        if (use_priority) {          /* move the most severe patient to the front */
+        if (use_priority || mci_on()) {          /* move the most severe patient to the front */
             int best = 0;
             for (int i = 1; i < waiting; i++)
                 if (queue[(head + i) % MAX_WAITING].severity >
@@ -182,17 +183,19 @@ static void *triage_thread(void *arg) {
         pthread_mutex_unlock(&lock);
         sem_post(&slots);
 
-        sleep(2);                   /* triage takes some time */
+        sleep(mci_on() ? 1 : 2);                   /* triage takes some time */
         int priority = run_triage(&p);
         if (priority < 0) {
             printf("Triage failed for %s\n", p.name);
             continue;
         }
+        if (mci_on() && p.severity >= 6) priority = 1;   /* emergency rule */
         pthread_mutex_lock(&lock);
         admitted++;
         pthread_mutex_unlock(&lock);
         printf("Admitted %s with priority %d\n", p.name, priority);
         send_to_rooms(p.id, priority);
+        mci_report(p.id, priority);
         printf("\n%s", asking);     /* show the question again */
         fflush(stdout);
     }
@@ -213,6 +216,7 @@ int main(int argc, char *argv[]) {
     sigaddset(&set, SIGINT);
     sigaddset(&set, SIGCHLD);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
+    mci_start();
 
     sem_init(&slots, 0, MAX_WAITING);
     sem_init(&items, 0, 0);
@@ -234,6 +238,7 @@ int main(int argc, char *argv[]) {
     pthread_join(reg, NULL);
     sem_wait(&finished);            /* a detached thread cannot be joined */
 
+    mci_stop();
     close_rooms();
     printf("\nAdmission stopped. Admitted: %d. FIFO removed.\n", admitted);
     return 0;

@@ -2,8 +2,8 @@ CFLAGS = -Wall -Wextra -pthread
 
 all: admission triage_worker test_reader
 
-admission: admission.c to_rooms.c patient.h to_rooms.h ../app/messages.h
-	gcc $(CFLAGS) admission.c to_rooms.c -o admission
+admission: admission.c mci.c mci.h ../app/mci_queues.h to_rooms.c patient.h to_rooms.h ../app/messages.h
+	gcc $(CFLAGS) admission.c to_rooms.c mci.c -o admission -lrt
 
 triage_worker: triage_worker.c patient.h
 	gcc $(CFLAGS) triage_worker.c -o triage_worker
