@@ -101,3 +101,13 @@ sys_settriage(void)
   myproc()->priority = priority;
   return 0;
 }
+
+int
+sys_setroom(void)
+{
+  int room;
+
+  if(argint(0, &room) < 0)
+    return -1;
+  return setroom(room);
+}

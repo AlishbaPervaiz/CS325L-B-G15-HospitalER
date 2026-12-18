@@ -103,6 +103,7 @@ extern int sys_unlink(void);
 extern int sys_wait(void);
 extern int sys_write(void);
 extern int sys_settriage(void);
+extern int sys_setroom(void);
 extern int sys_uptime(void);
 
 static int (*syscalls[])(void) = {
@@ -128,6 +129,7 @@ static int (*syscalls[])(void) = {
 [SYS_mkdir]   sys_mkdir,
 [SYS_close]   sys_close,
 [SYS_settriage] sys_settriage,
+[SYS_setroom] sys_setroom,
 };
 
 void

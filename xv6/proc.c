@@ -248,6 +248,7 @@ exit(void)
   iput(curproc->cwd);
   end_op();
   curproc->cwd = 0;
+  roomfree_pid(curproc->pid);
 
   acquire(&ptable.lock);
 
@@ -542,4 +543,67 @@ procdump(void)
     }
     cprintf("\n");
   }
+}
+
+// ---- Module 2: room-owner table (setroom syscall 23) ----
+#define NROOMS 5
+static int roomowner[NROOMS];   // 0 = free, otherwise pid of owner
+
+// Kisi process ke exit() par uske saare rooms azaad karo.
+void
+roomfree_pid(int pid)
+{
+  int i;
+
+  acquire(&ptable.lock);
+  for(i = 0; i < NROOMS; i++){
+    if(roomowner[i] == pid){
+      roomowner[i] = 0;
+      wakeup1(&roomowner[i]);
+    }
+  }
+  release(&ptable.lock);
+}
+
+int
+setroom(int room)
+{
+  struct proc *curproc = myproc();
+  int i;
+
+  if(room < 0 || room >= NROOMS)
+    return -1;
+  if(curproc->killed)
+    return -1;
+
+  acquire(&ptable.lock);
+
+  // Doosa room pehle se rakha hua hai to -1
+  for(i = 0; i < NROOMS; i++){
+    if(i != room && roomowner[i] == curproc->pid){
+      release(&ptable.lock);
+      return -1;
+    }
+  }
+
+  // Wahi room dobara: release (toggle)
+  if(roomowner[room] == curproc->pid){
+    roomowner[room] = 0;
+    wakeup1(&roomowner[room]);
+    release(&ptable.lock);
+    return 0;
+  }
+
+  // Room busy hai to sleep, release ya kill par jaag jayega
+  while(roomowner[room] != 0 && !curproc->killed)
+    sleep(&roomowner[room], &ptable.lock);
+
+  if(curproc->killed){
+    release(&ptable.lock);
+    return -1;
+  }
+
+  roomowner[room] = curproc->pid;
+  release(&ptable.lock);
+  return 0;
 }

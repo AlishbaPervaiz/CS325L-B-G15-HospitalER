@@ -166,6 +166,7 @@ mkfs: mkfs.c fs.h
 .PRECIOUS: %.o
 
 UPROGS=\
+	_roomtest\
 	_cat\
 	_echo\
 	_forktest\
