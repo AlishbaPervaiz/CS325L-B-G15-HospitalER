@@ -18,3 +18,5 @@ admission_gui
 qttest
 .qm
 module*/gui/Makefile
+module2-242803/mci_m2
+module2-242803/gui/rooms_gui
