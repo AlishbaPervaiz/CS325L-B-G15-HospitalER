@@ -112,8 +112,12 @@ static int pick_room(struct assignment *a) {
     return wait_worker(pid);
 }
 
+static int use_best_fit = 0;
+
 static void assign(const struct admit_msg *m) {
-    struct assignment a = { .patient_id = m->patient_id, .priority = m->priority };
+    struct assignment a = { .patient_id = m->patient_id, .priority = m->priority,
+                            .need = m->priority == 1 ? 4 : m->priority == 2 ? 2 : 1,
+                            .best_fit = use_best_fit };
     printf("\nReceived patient %d, priority %d\n", m->patient_id, m->priority);
 
     if (sem_trywait(&free_rooms) < 0) {
@@ -124,7 +128,7 @@ static void assign(const struct admit_msg *m) {
     a.doctor = pick_doctor(a.patient_id);
     int room = a.doctor < 0 ? -1 : pick_room(&a);
     if (room < 1 || room > ROOMS) {
-        printf("Assignment failed for patient %d\n", a.patient_id);
+        printf("No suitable room for patient %d (needs size %d)\n", a.patient_id, a.need);
         sem_post(&free_rooms);             /* the room was not used */
         return;
     }
@@ -133,7 +137,8 @@ static void assign(const struct admit_msg *m) {
     rooms[room - 1] = '1';
     free_at[room - 1] = time(NULL) + STAY_SECONDS;
     pthread_mutex_unlock(&lock);
-    printf("Patient %d: doctor %d, room %d\n", a.patient_id, a.doctor, room);
+    printf("Patient %d: doctor %d, room %d (size %d, needs %d)\n",
+           a.patient_id, a.doctor, room, ROOM_SIZE[room - 1], a.need);
 }
 
 static void *allocator_thread(void *arg) {
@@ -177,8 +182,10 @@ static void *monitor_thread(void *arg) {
     return NULL;
 }
 
-int main(void) {
+int main(int argc, char *argv[]) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    use_best_fit = argc > 1 && strcmp(argv[1], "best") == 0;
+    printf("Algorithm: %s\n", use_best_fit ? "Best Fit" : "First Fit");
 
     sigset_t set;                  /* blocked in all threads, read by sigwait */
     sigemptyset(&set);
