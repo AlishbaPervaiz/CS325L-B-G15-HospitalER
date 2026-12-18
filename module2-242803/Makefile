@@ -1,4 +1,4 @@
-CFLAGS = -Wall -Wextra
+CFLAGS = -Wall -Wextra -pthread
 
 all: dispatcher doctor_worker room_worker
 
