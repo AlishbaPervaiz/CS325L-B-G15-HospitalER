@@ -21,3 +21,8 @@ module*/gui/Makefile
 module2-242803/mci_m2
 module2-242803/gui/rooms_gui
 module3-242710/schedule_sim
+module3-242710/gui/lab_gui
+module3-242710/gui/Makefile
+module3-242710/gui/.qmake.stash
+module3-242710/gui/main.o
+module3-242710/gui/moc_predefs.h
