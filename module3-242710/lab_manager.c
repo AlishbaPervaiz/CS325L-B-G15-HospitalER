@@ -11,6 +11,23 @@
 #include <unistd.h>
 #include "../app/messages.h"
 
+/* Sends the final result to Module 1 (admission) through FIFO_M3_M1. */
+static void send_to_m1(int patient, const char *test, const char *result) {
+    struct lab_result r;
+    memset(&r, 0, sizeof r);
+    r.patient_id = patient;
+    snprintf(r.test, sizeof r.test, "%s", test);
+    snprintf(r.result, sizeof r.result, "%s", result);
+    int fd = open(FIFO_M3_M1, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        printf("Admission (Module 1) nahi chal raha, result nahi bheja.\n");
+        return;
+    }
+    if (write(fd, &r, sizeof r) != (ssize_t)sizeof r)
+        perror("write to M1");
+    close(fd);
+}
+
 static int run_request(const struct lab_request *q) {
     char id[16];
     snprintf(id, sizeof id, "%d", q->patient_id);
@@ -67,6 +84,10 @@ static int run_request(const struct lab_request *q) {
         printf("Patient %d: %s result is abnormal\n", q->patient_id, q->test);
     else
         printf("Test failed for patient %d\n", q->patient_id);
+    if (WIFEXITED(handler_status) && WEXITSTATUS(handler_status) == 1)
+        send_to_m1(q->patient_id, q->test, "normal");
+    else if (WIFEXITED(handler_status) && WEXITSTATUS(handler_status) == 2)
+        send_to_m1(q->patient_id, q->test, "abnormal");
     fflush(stdout);
     return 0;
 }
