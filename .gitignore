@@ -20,3 +20,4 @@ qttest
 module*/gui/Makefile
 module2-242803/mci_m2
 module2-242803/gui/rooms_gui
+module3-242710/schedule_sim
