@@ -16,7 +16,9 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <mqueue.h>
 #include "../app/messages.h"
+#include "../app/mci_queues.h"
 
 #define TEST_TIMEOUT   5      /* seconds a test may run */
 #define MAX_CONCURRENT 2      /* semaphore: tests running at once */
@@ -29,6 +31,7 @@ static int stopping = 0;                      /* protected by qlock */
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t qnonempty = PTHREAD_COND_INITIALIZER;
 static sem_t slots;
+static int mci_on = 0;                       /* Mass Casualty mode, protected by qlock */
 
 /* Child processes must not inherit the blocked SIGINT. */
 static void unblock_signals(void) {
@@ -136,6 +139,16 @@ static void run_request(const struct lab_request *q) {
     }
 }
 
+/* Sends a short status line to the controller through /er_status. */
+static void report_m3(int patient, const char *what) {
+    char text[MQ_MSG_SIZE];
+    snprintf(text, sizeof text, "M3: patient %d %s", patient, what);
+    mqd_t st = mq_open(MQ_STATUS, O_WRONLY | O_NONBLOCK);
+    if (st == (mqd_t)-1) return;
+    mq_send(st, text, strlen(text) + 1, PRIO_NORMAL);
+    mq_close(st);
+}
+
 /* Reads requests from the FIFO and puts them in the queue (producer). */
 static void *reader_thread(void *arg) {
     (void)arg;
@@ -171,15 +184,42 @@ static void *worker_thread(void *arg) {
             pthread_mutex_unlock(&qlock);
             break;
         }
-        struct lab_request q = queue[0];           /* first come, first served */
-        memmove(&queue[0], &queue[1], (size_t)(qcount - 1) * sizeof queue[0]);
+        int pick = 0;                              /* default: first come, first served */
+        if (mci_on)                                /* Mass Casualty: most urgent first */
+            for (int k = 1; k < qcount; k++)
+                if (queue[k].priority < queue[pick].priority) pick = k;
+        struct lab_request q = queue[pick];
+        memmove(&queue[pick], &queue[pick + 1], (size_t)(qcount - pick - 1) * sizeof queue[0]);
         qcount--;
         pthread_mutex_unlock(&qlock);
 
         sem_wait(&slots);
         printf("[worker %ld] starts patient %d\n", id, q.patient_id);
         run_request(&q);
+        report_m3(q.patient_id, "done");
         sem_post(&slots);
+    }
+    return NULL;
+}
+
+/* Mass Casualty: reads ON/OFF from /er_ctrl_m3 and reports the mode to /er_status. */
+static void *mci_thread(void *arg) {
+    (void)arg;
+    struct mq_attr attr = { .mq_maxmsg = MQ_MAX_MSG, .mq_msgsize = MQ_MSG_SIZE };
+    mqd_t ctrl = mq_open(MQ_CTRL_M3, O_CREAT | O_RDONLY | O_NONBLOCK, 0600, &attr);
+    if (ctrl == (mqd_t)-1) { perror("mq_open ctrl m3"); return NULL; }
+    char msg[MQ_MSG_SIZE + 1];
+    unsigned prio;
+    for (;;) {
+        ssize_t n = mq_receive(ctrl, msg, MQ_MSG_SIZE, &prio);   /* cancellation point */
+        if (n < 0) { usleep(200000); continue; }
+        msg[n] = '\0';
+        int on = strcmp(msg, "ON") == 0;
+        pthread_mutex_lock(&qlock);
+        mci_on = on;
+        pthread_mutex_unlock(&qlock);
+        printf("Mass Casualty mode %s\n", on ? "ON" : "OFF");
+        report_m3(0, on ? "mode ON" : "mode OFF");
     }
     return NULL;
 }
@@ -210,6 +250,11 @@ int main(void) {
             return 1;
         }
 
+    pthread_t mci;
+    if (pthread_create(&mci, NULL, mci_thread, NULL) != 0) {
+        fprintf(stderr, "mci thread failed\n");
+        return 1;
+    }
     printf("Lab manager ready. %d workers, %d tests at once. Waiting on %s (Ctrl+C to stop)\n",
            WORKERS, MAX_CONCURRENT, FIFO_M2_M3);
 
@@ -221,6 +266,8 @@ int main(void) {
     pthread_cond_broadcast(&qnonempty);
     pthread_mutex_unlock(&qlock);
 
+    pthread_cancel(mci);
+    pthread_join(mci, NULL);
     pthread_cancel(reader);          /* it may be blocked in open or read */
     pthread_join(reader, NULL);
     for (int i = 0; i < WORKERS; i++)
