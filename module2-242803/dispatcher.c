@@ -13,6 +13,8 @@
 #include <unistd.h>
 #include "../app/messages.h"
 #include "assignment.h"
+#include <mqueue.h>
+#include "../app/mci_queues.h"
 
 #define STAY_SECONDS 20          /* how long a patient keeps a room */
 
@@ -112,6 +114,40 @@ static int pick_room(struct assignment *a) {
     return wait_worker(pid);
 }
 
+/* ---- Mass Casualty (Module 2) ---- */
+static int mci_on = 0;                       /* protected by lock */
+static mqd_t ctrl_q = (mqd_t)-1;             /* /er_ctrl_m2: ON / OFF from controller */
+static mqd_t status_q = (mqd_t)-1;           /* /er_status: reports to controller */
+
+static void report(const char *text) {
+    if (status_q == (mqd_t)-1) return;
+    if (mq_send(status_q, text, strlen(text) + 1, PRIO_NORMAL) < 0)
+        perror("mq_send status");
+}
+
+static void *mci_thread(void *arg) {
+    char msg[MQ_MSG_SIZE + 1];
+    unsigned prio;
+    (void)arg;
+    if (ctrl_q == (mqd_t)-1) return NULL;
+    while (!stopping) {
+        ssize_t n = mq_receive(ctrl_q, msg, MQ_MSG_SIZE, &prio);
+        if (n < 0) {
+            if (errno == EAGAIN) { usleep(200000); continue; }
+            perror("mq_receive");
+            break;
+        }
+        msg[n] = '\0';
+        int on = strcmp(msg, "ON") == 0;
+        pthread_mutex_lock(&lock);
+        mci_on = on;
+        pthread_mutex_unlock(&lock);
+        printf("Mass Casualty mode %s\n", on ? "ON" : "OFF");
+        report(on ? "M2: mode ON" : "M2: mode OFF");
+    }
+    return NULL;
+}
+
 static int use_best_fit = 0;
 
 static void assign(const struct admit_msg *m) {
@@ -139,6 +175,13 @@ static void assign(const struct admit_msg *m) {
     pthread_mutex_unlock(&lock);
     printf("Patient %d: doctor %d, room %d (size %d, needs %d)\n",
            a.patient_id, a.doctor, room, ROOM_SIZE[room - 1], a.need);
+    pthread_mutex_lock(&lock);
+    int mode_on = mci_on;
+    pthread_mutex_unlock(&lock);
+    char text[MQ_MSG_SIZE];
+    snprintf(text, sizeof text, "M2: patient %d room %d mode %s",
+             a.patient_id, room, mode_on ? "ON" : "OFF");
+    report(text);
 }
 
 static void *allocator_thread(void *arg) {
@@ -206,6 +249,17 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     pthread_attr_destroy(&attr);
+
+    struct mq_attr mqa = { .mq_maxmsg = MQ_MAX_MSG, .mq_msgsize = MQ_MSG_SIZE };
+    ctrl_q = mq_open(MQ_CTRL_M2, O_CREAT | O_RDONLY | O_NONBLOCK, 0600, &mqa);
+    if (ctrl_q == (mqd_t)-1) perror("mq_open ctrl");
+    status_q = mq_open(MQ_STATUS, O_CREAT | O_WRONLY | O_NONBLOCK, 0600, &mqa);
+    if (status_q == (mqd_t)-1) perror("mq_open status");
+    pthread_t mci;
+    if (pthread_create(&mci, NULL, mci_thread, NULL) != 0) {
+        fprintf(stderr, "mci pthread_create failed\n");
+        return 1;
+    }
     printf("Rooms module waiting for patients. Press Ctrl+C to stop.\n");
 
     int sig;
@@ -216,6 +270,9 @@ int main(int argc, char *argv[]) {
     pthread_cancel(allocator);     /* it may be waiting in open, read or sem_wait */
     pthread_join(allocator, NULL);
     pthread_join(monitor, NULL);
+    pthread_join(mci, NULL);
+    if (ctrl_q != (mqd_t)-1) mq_close(ctrl_q);
+    if (status_q != (mqd_t)-1) mq_close(status_q);
     sem_destroy(&free_rooms);
     unlink(FIFO_M1_M2);
     printf("\nRooms module stopped cleanly.\n");
