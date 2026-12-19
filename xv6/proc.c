@@ -89,6 +89,7 @@ found:
   p->state = EMBRYO;
   p->pid = nextpid++;
   p->priority = 3;
+  p->deadline = 0;
 
   release(&ptable.lock);
 
@@ -199,6 +200,7 @@ fork(void)
   }
   np->sz = curproc->sz;
   np->priority = curproc->priority;
+  np->deadline = curproc->deadline;
   np->parent = curproc;
   *np->tf = *curproc->tf;
 
@@ -317,6 +319,30 @@ wait(void)
 //PAGEBREAK: 42
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
+// ---- Module 3 (Andleeb): lab deadline. 0 = no deadline ----
+extern uint ticks;
+
+// Earlier deadline first. Processes without a deadline come last.
+static int
+dlkey(struct proc *p)
+{
+  return p->deadline ? p->deadline : 0x7fffffff;
+}
+
+// Lab test must finish within delta ticks from now.
+int
+setlabdeadline(int delta)
+{
+  struct proc *curproc = myproc();
+
+  if(delta < 1)
+    return -1;
+  acquire(&ptable.lock);
+  curproc->deadline = (int)ticks + delta;
+  release(&ptable.lock);
+  return 0;
+}
+
 // Scheduler never returns.  It loops, doing:
 //  - choose a process to run
 //  - swtch to start running that process
@@ -339,13 +365,16 @@ scheduler(void)
       if(p->state != RUNNABLE)
         continue;
 
-      // Skip p if a more urgent process is ready to run.
+      // Skip p if another ready process has an earlier deadline,
+      // or the same deadline and a higher priority (smaller number).
       struct proc *q;
-      int top = 3;
-      for(q = ptable.proc; q < &ptable.proc[NPROC]; q++)
-        if(q->state == RUNNABLE && q->priority < top)
-          top = q->priority;
-      if(p->priority > top)
+      for(q = ptable.proc; q < &ptable.proc[NPROC]; q++){
+        if(q->state != RUNNABLE)
+          continue;
+        if(dlkey(q) < dlkey(p) || (dlkey(q) == dlkey(p) && q->priority < p->priority))
+          break;
+      }
+      if(q < &ptable.proc[NPROC])
         continue;
 
       // Switch to chosen process.  It is the process's job

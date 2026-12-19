@@ -39,3 +39,4 @@ void* malloc(uint);
 void free(void*);
 int atoi(const char*);
 int setroom(int);
+int setlabdeadline(int);

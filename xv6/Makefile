@@ -167,6 +167,7 @@ mkfs: mkfs.c fs.h
 
 UPROGS=\
 	_roomtest\
+	_labtest\
 	_cat\
 	_echo\
 	_forktest\

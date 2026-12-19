@@ -190,3 +190,4 @@ void            clearpteu(pde_t *pgdir, char *uva);
 #define NELEM(x) (sizeof(x)/sizeof((x)[0]))
 int setroom(int);
 void roomfree_pid(int);
+int setlabdeadline(int);

@@ -22,3 +22,4 @@
 #define SYS_close  21
 #define SYS_settriage 22
 #define SYS_setroom 23
+#define SYS_setlabdeadline 24

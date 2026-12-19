@@ -49,6 +49,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   int priority;                // Triage priority: 1 (urgent) to 3
+  int deadline;   /* absolute tick for the lab deadline, 0 = none */
   char name[16];               // Process name (debugging)
 };
 

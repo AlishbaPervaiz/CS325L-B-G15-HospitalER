@@ -111,3 +111,13 @@ sys_setroom(void)
     return -1;
   return setroom(room);
 }
+
+int
+sys_setlabdeadline(void)
+{
+  int delta;
+
+  if(argint(0, &delta) < 0)
+    return -1;
+  return setlabdeadline(delta);
+}
