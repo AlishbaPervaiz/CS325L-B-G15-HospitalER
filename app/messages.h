@@ -17,4 +17,12 @@ struct lab_result {          /* Member 3 -> Member 1 */
     char result[64];
 };
 
+#define FIFO_M2_M3 "/tmp/er_m2_m3"    /* Module 2 -> Module 3: lab requests */
+
+struct lab_request {                 /* sent by the dispatcher (Module 2) */
+    int  patient_id;
+    int  priority;                   /* 1 = most urgent */
+    char test[20];                   /* cbc, xray or sugar */
+};
+
 #endif
