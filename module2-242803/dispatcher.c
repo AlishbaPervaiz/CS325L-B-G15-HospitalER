@@ -23,7 +23,7 @@ static char doctors[4] = "111";              /* 1 = available */
 static char rooms[ROOMS + 1] = "00000";      /* 1 = occupied */
 static time_t free_at[ROOMS];
 
-static pthread_cond_t room_freed = PTHREAD_COND_INITIALIZER;  /* signalled when a room frees */
+static pthread_cond_t room_freed = PTHREAD_COND_INITIALIZER;  /* signalled when a room frees or a patient arrives */
 static volatile sig_atomic_t stopping = 0;
 
 static void load_doctors(void) {
@@ -160,22 +160,35 @@ static void unlock_mutex(void *arg) {
     pthread_mutex_unlock((pthread_mutex_t *)arg);
 }
 
+/* Waiting list: the reader thread fills it, the allocator takes from it. */
+#define PENDING_MAX 64
+static struct admit_msg pending[PENDING_MAX];      /* protected by lock */
+static int npending = 0;
+
+static int need_of(int priority) {
+    return priority == 1 ? 4 : priority == 2 ? 2 : 1;
+}
+
+/* Caller holds lock. Returns the index of the patient to serve now, or -1.
+   Mode OFF: first come, first served.
+   Mode ON: among patients who fit a free room, the most urgent (lowest priority
+   number) goes first, so a critical patient is not stuck behind normal ones. */
+static int pick_next(void) {
+    if (npending == 0) return -1;
+    if (!mci_on)
+        return fits_free(need_of(pending[0].priority)) ? 0 : -1;
+    int best = -1;
+    for (int i = 0; i < npending; i++) {
+        if (!fits_free(need_of(pending[i].priority))) continue;
+        if (best < 0 || pending[i].priority < pending[best].priority) best = i;
+    }
+    return best;
+}
+
 static void assign(const struct admit_msg *m) {
     struct assignment a = { .patient_id = m->patient_id, .priority = m->priority,
                             .need = m->priority == 1 ? 4 : m->priority == 2 ? 2 : 1,
                             .best_fit = use_best_fit };
-    printf("\nReceived patient %d, priority %d\n", m->patient_id, m->priority);
-
-    /* Wait until a room of the needed size is free. */
-    pthread_mutex_lock(&lock);
-    if (!fits_free(a.need))
-        printf("All rooms busy, patient %d waits...\n", m->patient_id);
-    pthread_cleanup_push(unlock_mutex, &lock);   /* unlock if thread is cancelled */
-    while (!fits_free(a.need))
-        pthread_cond_wait(&room_freed, &lock);
-    pthread_cleanup_pop(0);
-    pthread_mutex_unlock(&lock);
-
     a.doctor = pick_doctor(a.patient_id);
     int room = a.doctor < 0 ? -1 : pick_room(&a);
     if (room < 1 || room > ROOMS) {
@@ -197,7 +210,8 @@ static void assign(const struct admit_msg *m) {
     report(text);
 }
 
-static void *allocator_thread(void *arg) {
+/* Reads patients from Module 1 as soon as they arrive, even while rooms are full. */
+static void *reader_thread(void *arg) {
     (void)arg;
     for (;;) {
         if (mkfifo(FIFO_M1_M2, 0600) < 0 && errno != EEXIST) {
@@ -210,9 +224,47 @@ static void *allocator_thread(void *arg) {
             return NULL;
         }
         struct admit_msg m;
-        while (read(in, &m, sizeof m) == (ssize_t)sizeof m)
-            assign(&m);
+        while (read(in, &m, sizeof m) == (ssize_t)sizeof m) {
+            printf("\nReceived patient %d, priority %d\n", m.patient_id, m.priority);
+            pthread_mutex_lock(&lock);
+            if (npending < PENDING_MAX)
+                pending[npending++] = m;
+            else
+                printf("Waiting list full, patient %d dropped\n", m.patient_id);
+            pthread_mutex_unlock(&lock);
+            pthread_cond_broadcast(&room_freed);
+        }
         close(in);
+    }
+}
+
+/* Takes the next patient from the waiting list and gives a doctor and a room. */
+static void *allocator_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        struct admit_msg m;
+        int announced = 0;
+
+        pthread_mutex_lock(&lock);
+        pthread_cleanup_push(unlock_mutex, &lock);   /* unlock if thread is cancelled */
+        int i;
+        while ((i = pick_next()) < 0) {
+            if (npending > 0 && !announced) {
+                printf("All rooms busy, %d patient(s) waiting...\n", npending);
+                announced = 1;
+            }
+            pthread_cond_wait(&room_freed, &lock);
+        }
+        if (mci_on && i > 0)
+            printf("Mass casualty mode: patient %d goes before %d earlier patient(s)\n",
+                   pending[i].patient_id, i);
+        m = pending[i];
+        for (int j = i; j < npending - 1; j++)
+            pending[j] = pending[j + 1];
+        npending--;
+        pthread_cleanup_pop(1);                      /* unlocks */
+
+        assign(&m);
     }
 }
 
@@ -251,12 +303,13 @@ int main(int argc, char *argv[]) {
 
     load_doctors();
 
-    pthread_t monitor, allocator;
+    pthread_t monitor, allocator, reader;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 256 * 1024);   /* non-default stack size */
     if (pthread_create(&monitor, &attr, monitor_thread, NULL) != 0 ||
-        pthread_create(&allocator, NULL, allocator_thread, NULL) != 0) {
+        pthread_create(&allocator, NULL, allocator_thread, NULL) != 0 ||
+        pthread_create(&reader, NULL, reader_thread, NULL) != 0) {
         fprintf(stderr, "pthread_create failed\n");
         return 1;
     }
@@ -279,8 +332,10 @@ int main(int argc, char *argv[]) {
         load_doctors();            /* SIGUSR1 */
 
     stopping = 1;
-    pthread_cancel(allocator);     /* it may be waiting in open, read or cond wait */
+    pthread_cancel(allocator);     /* it may be waiting in cond wait */
+    pthread_cancel(reader);        /* it may be waiting in open or read */
     pthread_join(allocator, NULL);
+    pthread_join(reader, NULL);
     pthread_join(monitor, NULL);
     pthread_join(mci, NULL);
     if (ctrl_q != (mqd_t)-1) mq_close(ctrl_q);
