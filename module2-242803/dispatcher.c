@@ -23,7 +23,7 @@ static char doctors[4] = "111";              /* 1 = available */
 static char rooms[ROOMS + 1] = "00000";      /* 1 = occupied */
 static time_t free_at[ROOMS];
 
-static sem_t free_rooms;                     /* counts free rooms */
+static pthread_cond_t room_freed = PTHREAD_COND_INITIALIZER;  /* signalled when a room frees */
 static volatile sig_atomic_t stopping = 0;
 
 static void load_doctors(void) {
@@ -150,34 +150,47 @@ static void *mci_thread(void *arg) {
 
 static int use_best_fit = 0;
 
+static int fits_free(int need) {          /* caller must hold lock */
+    for (int i = 0; i < ROOMS; i++)
+        if (rooms[i] == '0' && ROOM_SIZE[i] >= need) return 1;
+    return 0;
+}
+
+static void unlock_mutex(void *arg) {
+    pthread_mutex_unlock((pthread_mutex_t *)arg);
+}
+
 static void assign(const struct admit_msg *m) {
     struct assignment a = { .patient_id = m->patient_id, .priority = m->priority,
                             .need = m->priority == 1 ? 4 : m->priority == 2 ? 2 : 1,
                             .best_fit = use_best_fit };
     printf("\nReceived patient %d, priority %d\n", m->patient_id, m->priority);
 
-    if (sem_trywait(&free_rooms) < 0) {
+    /* Wait until a room of the needed size is free. */
+    pthread_mutex_lock(&lock);
+    if (!fits_free(a.need))
         printf("All rooms busy, patient %d waits...\n", m->patient_id);
-        sem_wait(&free_rooms);
-    }
+    pthread_cleanup_push(unlock_mutex, &lock);   /* unlock if thread is cancelled */
+    while (!fits_free(a.need))
+        pthread_cond_wait(&room_freed, &lock);
+    pthread_cleanup_pop(0);
+    pthread_mutex_unlock(&lock);
 
     a.doctor = pick_doctor(a.patient_id);
     int room = a.doctor < 0 ? -1 : pick_room(&a);
     if (room < 1 || room > ROOMS) {
         printf("No suitable room for patient %d (needs size %d)\n", a.patient_id, a.need);
-        sem_post(&free_rooms);             /* the room was not used */
         return;
     }
 
     pthread_mutex_lock(&lock);
     rooms[room - 1] = '1';
     free_at[room - 1] = time(NULL) + STAY_SECONDS;
+    int mode_on = mci_on;
     pthread_mutex_unlock(&lock);
     printf("Patient %d: doctor %d, room %d (size %d, needs %d)\n",
            a.patient_id, a.doctor, room, ROOM_SIZE[room - 1], a.need);
-    pthread_mutex_lock(&lock);
-    int mode_on = mci_on;
-    pthread_mutex_unlock(&lock);
+
     char text[MQ_MSG_SIZE];
     snprintf(text, sizeof text, "M2: patient %d room %d mode %s",
              a.patient_id, room, mode_on ? "ON" : "OFF");
@@ -218,7 +231,7 @@ static void *monitor_thread(void *arg) {
             pthread_mutex_unlock(&lock);
             if (freed) {
                 printf("Room %d is free again\n", i + 1);
-                sem_post(&free_rooms);
+                pthread_cond_broadcast(&room_freed);
             }
         }
     }
@@ -236,7 +249,6 @@ int main(int argc, char *argv[]) {
     sigaddset(&set, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
 
-    sem_init(&free_rooms, 0, ROOMS);
     load_doctors();
 
     pthread_t monitor, allocator;
@@ -267,13 +279,13 @@ int main(int argc, char *argv[]) {
         load_doctors();            /* SIGUSR1 */
 
     stopping = 1;
-    pthread_cancel(allocator);     /* it may be waiting in open, read or sem_wait */
+    pthread_cancel(allocator);     /* it may be waiting in open, read or cond wait */
     pthread_join(allocator, NULL);
     pthread_join(monitor, NULL);
     pthread_join(mci, NULL);
     if (ctrl_q != (mqd_t)-1) mq_close(ctrl_q);
     if (status_q != (mqd_t)-1) mq_close(status_q);
-    sem_destroy(&free_rooms);
+    pthread_cond_destroy(&room_freed);
     unlink(FIFO_M1_M2);
     printf("\nRooms module stopped cleanly.\n");
     return 0;
