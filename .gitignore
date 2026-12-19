@@ -26,3 +26,6 @@ module3-242710/gui/Makefile
 module3-242710/gui/.qmake.stash
 module3-242710/gui/main.o
 module3-242710/gui/moc_predefs.h
+app/gui/hospital_gui
+app/gui/Makefile
+app/gui/.qmake.stash/napp/gui/*.o/napp/gui/moc_predefs.h
