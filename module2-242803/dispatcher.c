@@ -208,6 +208,23 @@ static void assign(const struct admit_msg *m) {
     snprintf(text, sizeof text, "M2: patient %d room %d mode %s",
              a.patient_id, room, mode_on ? "ON" : "OFF");
     report(text);
+
+    /* Step 11: tell Module 3 to run a lab test (non-blocking: skipped if lab module is not running) */
+    {
+        struct lab_request lr;
+        memset(&lr, 0, sizeof lr);
+        lr.patient_id = a.patient_id;
+        lr.priority = a.priority;
+        snprintf(lr.test, sizeof lr.test, "%s", "cbc");
+        int lfd = open(FIFO_M2_M3, O_WRONLY | O_NONBLOCK);
+        if (lfd >= 0) {
+            if (write(lfd, &lr, sizeof lr) != (ssize_t)sizeof lr)
+                perror("lab request");
+            close(lfd);
+        } else {
+            printf("Lab module not running, test not sent for patient %d\n", a.patient_id);
+        }
+    }
 }
 
 /* Reads patients from Module 1 as soon as they arrive, even while rooms are full. */
